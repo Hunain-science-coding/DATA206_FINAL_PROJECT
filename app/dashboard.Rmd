@@ -1,0 +1,211 @@
+---
+title: "Global Development Dashboard: Gapminder & WDI"
+output: 
+  flexdashboard::flex_dashboard:
+    orientation: rows
+    vertical_layout: fill
+    theme: cosmo
+runtime: shiny
+---
+
+```{r setup, include=FALSE}
+library(flexdashboard)
+library(shiny)
+library(tidyverse)
+library(DT)
+library(plotly)
+library(scales)
+
+# Load combined dataset
+combined_data <- read.csv("../data/combined_data.csv", stringsAsFactors = FALSE)
+
+# Clean labels for all 7 continuous variables
+var_choices <- c(
+  "Life Expectancy (years)"        = "lifeExp",
+  "Population"                     = "pop",
+  "GDP per Capita (USD)"           = "gdpPercap",
+  "Infant Mortality (per 1,000)"   = "SP.DYN.IMRT.IN",
+  "Health Expenditure (% of GDP)"  = "SH.XPD.CHEX.GD.ZS",
+  "Fertility Rate (births/woman)"  = "SP.DYN.TFRT.IN",
+  "Clean Water Access (%)"         = "SH.H2O.BASW.ZS"
+)
+
+# Pre-compute mean and SD by country across available years
+country_summary <- combined_data %>%
+  group_by(country) %>%
+  summarise(
+    LifeExp_Mean   = round(mean(lifeExp, na.rm = TRUE), 2),
+    LifeExp_SD     = round(sd(lifeExp, na.rm = TRUE), 2),
+    Pop_Mean       = round(mean(pop, na.rm = TRUE), 0),
+    Pop_SD         = round(sd(pop, na.rm = TRUE), 0),
+    GDP_Mean       = round(mean(gdpPercap, na.rm = TRUE), 2),
+    GDP_SD         = round(sd(gdpPercap, na.rm = TRUE), 2),
+    Infant_Mean    = round(mean(SP.DYN.IMRT.IN, na.rm = TRUE), 2),
+    Infant_SD      = round(sd(SP.DYN.IMRT.IN, na.rm = TRUE), 2),
+    Health_Mean    = round(mean(SH.XPD.CHEX.GD.ZS, na.rm = TRUE), 2),
+    Health_SD      = round(sd(SH.XPD.CHEX.GD.ZS, na.rm = TRUE), 2),
+    Fertility_Mean = round(mean(SP.DYN.TFRT.IN, na.rm = TRUE), 2),
+    Fertility_SD   = round(sd(SP.DYN.TFRT.IN, na.rm = TRUE), 2),
+    Water_Mean     = round(mean(SH.H2O.BASW.ZS, na.rm = TRUE), 2),
+    Water_SD       = round(sd(SH.H2O.BASW.ZS, na.rm = TRUE), 2),
+    .groups = "drop"
+  ) %>%
+  mutate(across(where(is.numeric), ~ ifelse(is.nan(.x), NA, .x)))
+
+# SAARC countries
+saarc_countries <- c(
+  "Afghanistan", "Bangladesh", "Bhutan", "India",
+  "Maldives", "Nepal", "Pakistan", "Sri Lanka"
+)
+
+saarc_data <- combined_data %>%
+  filter(country %in% saarc_countries)
+```
+
+Country Summary Table
+=====================================
+
+Row
+-------------------------------------
+
+### Average and Standard Deviation by Country (All Available Years)
+
+```{r country_table}
+renderDT({
+  datatable(
+    country_summary,
+    filter = "top",
+    colnames = c(
+      "Country",
+      "Life Exp (Mean)", "Life Exp (SD)",
+      "Population (Mean)", "Population (SD)",
+      "GDP/Capita (Mean)", "GDP/Capita (SD)",
+      "Infant Mort (Mean)", "Infant Mort (SD)",
+      "Health Exp (Mean)", "Health Exp (SD)",
+      "Fertility (Mean)", "Fertility (SD)",
+      "Clean Water (Mean)", "Clean Water (SD)"
+    ),
+    options = list(
+      pageLength = 12,
+      scrollX = TRUE,
+      autoWidth = TRUE
+    ),
+    rownames = FALSE
+  ) %>%
+    formatCurrency(c("GDP_Mean", "GDP_SD"), currency = "$", digits = 2) %>%
+    formatRound(c("Pop_Mean", "Pop_SD"), digits = 0)
+})
+```
+
+Pakistan Trends
+=====================================
+
+Column {.sidebar}
+-------------------------------------
+
+```{r pak_controls}
+selectInput(
+  inputId = "pak_var",
+  label = "Select Indicator for Pakistan:",
+  choices = var_choices,
+  selected = "lifeExp"
+)
+```
+
+<hr>
+
+**Coverage Note:**
+
+* Gapminder indicators (*Life Expectancy*, *Population*, *GDP per Capita*) cover **1952–2007** at 5-year intervals.
+* World Bank WDI indicators (*Infant Mortality*, *Health Expenditure*, *Fertility Rate*, *Clean Water Access*) cover **2000–2020** annually.
+
+Row
+-------------------------------------
+
+### Pakistan Indicator Trend Over Time
+
+```{r pak_plot}
+renderPlotly({
+  selected_label <- names(var_choices)[var_choices == input$pak_var]
+  
+  pak_df <- combined_data %>%
+    filter(country == "Pakistan", !is.na(.data[[input$pak_var]]))
+  
+  p <- ggplot(pak_df, aes(x = year, y = .data[[input$pak_var]])) +
+    geom_line(color = "#01411C", linewidth = 1.1) +
+    geom_point(color = "#01411C", size = 2.8) +
+    labs(
+      title = paste("Pakistan:", selected_label, "Over Time"),
+      x = "Year",
+      y = selected_label
+    ) +
+    theme_minimal(base_size = 12)
+  
+  if (input$pak_var == "pop") {
+    p <- p + scale_y_continuous(labels = comma)
+  } else if (input$pak_var == "gdpPercap") {
+    p <- p + scale_y_continuous(labels = dollar_format(accuracy = 1))
+  }
+  
+  ggplotly(p)
+})
+```
+
+SAARC Comparison
+=====================================
+
+Column {.sidebar}
+-------------------------------------
+
+```{r saarc_controls}
+selectInput(
+  inputId = "saarc_var",
+  label = "Select SAARC Indicator:",
+  choices = c(
+    "Life Expectancy (years)" = "lifeExp",
+    "Population"              = "pop"
+  ),
+  selected = "lifeExp"
+)
+```
+
+<hr>
+
+**Data Note:**
+
+All 8 SAARC countries exist in the combined dataset, but **Bhutan** and **Maldives** do not have Gapminder records (1952–2007), so the 6 countries with available data appear in these charts.
+
+Row
+-------------------------------------
+
+### SAARC Countries Over Time (1952–2007)
+
+```{r saarc_plot}
+renderPlotly({
+  selected_label <- ifelse(
+    input$saarc_var == "lifeExp",
+    "Life Expectancy (years)",
+    "Population"
+  )
+  
+  df <- saarc_data %>%
+    filter(!is.na(.data[[input$saarc_var]]))
+  
+  p <- ggplot(df, aes(x = year, y = .data[[input$saarc_var]], color = country)) +
+    geom_line(linewidth = 1) +
+    geom_point(size = 2.2) +
+    labs(
+      title = paste("SAARC Countries:", selected_label, "(1952–2007)"),
+      x = "Year",
+      y = selected_label,
+      color = "Country"
+    ) +
+    theme_minimal(base_size = 12)
+  
+  if (input$saarc_var == "pop") {
+    p <- p + scale_y_continuous(labels = comma)
+  }
+  
+  ggplotly(p)
+})
+```

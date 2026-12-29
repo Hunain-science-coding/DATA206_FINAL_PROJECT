@@ -1,0 +1,239 @@
+---
+title: "DATA 206 Final Project: Global Development Analysis (Gapminder & World Bank WDI)"
+author: "Muhammad Hunain"
+date: "Fall 2026"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+
+library(tidyverse)
+library(knitr)
+library(scales)
+```
+
+# Introduction
+
+This report analyzes global demographic, economic, and health trends by combining the **Gapminder** dataset (1952–2007, five-year intervals) with four **World Bank World Development Indicators (WDI)** from 2000 to 2020:
+
+- `SP.DYN.IMRT.IN`: Infant mortality rate (per 1,000 live births)
+- `SH.XPD.CHEX.GD.ZS`: Current health expenditure (% of GDP)
+- `SP.DYN.TFRT.IN`: Fertility rate (births per woman)
+- `SH.H2O.BASW.ZS`: Basic clean water access (% of population)
+
+# Data Loading and Joining Strategy
+
+Prior to merging, regional and income-group aggregates (`region == "Aggregates"`) were removed from the WDI dataset, reducing it from 5,586 rows to **4,557 country-year rows** across 217 countries (2000–2020). Country names were standardized using `recode()`, resulting in **140 matching country names** between Gapminder and WDI (with only *Reunion* and *Taiwan* unmatched from Gapminder).
+
+A `full_join()` by `c("country", "year")` was used to preserve all observations from both datasets, yielding **5,981 rows and 10 columns** spanning 1952–2020 (with two overlapping years: **2002** and **2007**). The combined dataset was exported to `data/combined_data.csv`.
+
+```{r load-data}
+combined_data <- read.csv("../data/combined_data.csv", stringsAsFactors = FALSE)
+
+dim(combined_data)
+range(combined_data$year)
+```
+
+# Missing-Value Analysis
+
+Base R functions were used to measure missingness across the combined dataset.
+
+```{r missing-values}
+missing_count <- colSums(is.na(combined_data))
+missing_pct <- round(colMeans(is.na(combined_data)) * 100, 2)
+
+missing_summary <- data.frame(
+  Variable = names(missing_count),
+  Missing_Count = as.integer(missing_count),
+  Missing_Percent = missing_pct,
+  row.names = NULL
+)
+
+kable(missing_summary, caption = "Missing Values in the Combined Dataset")
+```
+
+**Justification:** The 4,277 missing values (71.51%) in `continent`, `lifeExp`, `pop`, and `gdpPercap` are **structural missingness** caused by differing country-year coverage between Gapminder (1952–2007, 5-year intervals) and WDI (2000–2020, annual). The original Gapminder dataset had zero missing values. Within WDI alone (4,557 rows), missingness was 9.68% for infant mortality, 13.03% for health expenditure, 0% for fertility rate, and 3.51% for clean water access. Genuine unavailable values were retained as `NA` rather than imputed with means or medians, preserving data integrity.
+
+# Duplicate Detection
+
+Using `country` and `year` together as the unique key, duplicate records were checked in the combined dataset.
+
+```{r duplicates}
+sum(duplicated(combined_data[c("country", "year")]))
+```
+
+Result: **0 duplicate country-year rows** were found in Gapminder, WDI, or `combined_data`. No rows needed to be removed.
+
+# Outlier Detection and Treatment
+
+Potential statistical outliers were evaluated using boxplots and Tukey's IQR rule ($Q_1 - 1.5 \times \text{IQR}$ and $Q_3 + 1.5 \times \text{IQR}$).
+
+```{r outlier-detection}
+cont_vars <- c(
+  "lifeExp", "pop", "gdpPercap",
+  "SP.DYN.IMRT.IN", "SH.XPD.CHEX.GD.ZS",
+  "SP.DYN.TFRT.IN", "SH.H2O.BASW.ZS"
+)
+
+iqr_outlier_summary <- function(x) {
+  x_clean <- x[!is.na(x)]
+  q1 <- quantile(x_clean, 0.25)
+  q3 <- quantile(x_clean, 0.75)
+  iqr_val <- q3 - q1
+  lower <- q1 - 1.5 * iqr_val
+  upper <- q3 + 1.5 * iqr_val
+  data.frame(
+    Valid_N = length(x_clean),
+    Lower_Bound = round(as.numeric(lower), 2),
+    Upper_Bound = round(as.numeric(upper), 2),
+    Low_Outliers = sum(x_clean < lower),
+    High_Outliers = sum(x_clean > upper),
+    Total_Outliers = sum(x_clean < lower | x_clean > upper)
+  )
+}
+
+outlier_table <- bind_rows(
+  lapply(combined_data[cont_vars], iqr_outlier_summary),
+  .id = "Variable"
+)
+
+kable(outlier_table, caption = "IQR Outlier Summary for Continuous Variables")
+```
+
+```{r outlier-boxplots, fig.width=8, fig.height=5}
+par(mfrow = c(2, 4))
+boxplot(combined_data$lifeExp, main = "Life Expectancy", ylab = "Years")
+boxplot(combined_data$pop, main = "Population", ylab = "Pop")
+boxplot(combined_data$gdpPercap, main = "GDP/Capita", ylab = "USD")
+boxplot(combined_data$SP.DYN.IMRT.IN, main = "Infant Mort.", ylab = "Per 1,000")
+boxplot(combined_data$SH.XPD.CHEX.GD.ZS, main = "Health Exp.", ylab = "% GDP")
+boxplot(combined_data$SP.DYN.TFRT.IN, main = "Fertility Rate", ylab = "Births")
+boxplot(combined_data$SH.H2O.BASW.ZS, main = "Clean Water", ylab = "% Pop")
+par(mfrow = c(1, 1))
+```
+
+**Inspection and Justification:** Inspecting the extreme records confirmed that all flagged outliers are **genuine real-world observations**, not data-entry errors:
+
+- **Population (208 high):** China (up to 1.32 billion in 2007) and India (1.11 billion in 2007).
+- **GDP per capita (143 high):** Kuwait (1952–1972, $80,895–$113,523) during its oil boom.
+- **Infant mortality (90 high):** Central African Republic (240 in 2009), Somalia (218 in 2011), and South Sudan (151–182 in 2015–2017).
+- **Health expenditure (60 high):** Small Pacific island nations—Tuvalu, Naoero, and Marshall Islands (22.3%–24.5% of GDP).
+- **Fertility rate (71 high):** Niger (7.78–7.83 births per woman in 2000–2004).
+- **Clean water access (301 low):** Ethiopia (18.8%–23.3% in 2000–2003) and Mozambique (23.4% in 2000).
+
+**Decision:** All genuine outliers were **retained** without deletion or capping. Both mean/SD and median are reported, and a log scale is used for skewed GDP visualizations.
+
+# Summary Statistics Function and Results
+
+A custom R function calculates minimum, maximum, mean, median, and standard deviation for each continuous variable while ignoring `NA` values.
+
+```{r summary-function}
+calc_summary_stats <- function(x) {
+  data.frame(
+    Min    = round(min(x, na.rm = TRUE), 2),
+    Max    = round(max(x, na.rm = TRUE), 2),
+    Mean   = round(mean(x, na.rm = TRUE), 2),
+    Median = round(median(x, na.rm = TRUE), 2),
+    SD     = round(sd(x, na.rm = TRUE), 2)
+  )
+}
+
+summary_table <- bind_rows(
+  lapply(combined_data[cont_vars], calc_summary_stats),
+  .id = "Variable"
+) %>%
+  mutate(
+    Variable = recode(
+      Variable,
+      "lifeExp"           = "Life Expectancy (years)",
+      "pop"               = "Population",
+      "gdpPercap"         = "GDP per Capita (USD)",
+      "SP.DYN.IMRT.IN"    = "Infant Mortality (per 1,000)",
+      "SH.XPD.CHEX.GD.ZS" = "Health Expenditure (% GDP)",
+      "SP.DYN.TFRT.IN"    = "Fertility Rate (births/woman)",
+      "SH.H2O.BASW.ZS"    = "Clean Water Access (%)"
+    )
+  )
+
+kable(summary_table, caption = "Summary Statistics for All Continuous Variables")
+```
+
+**Interpretation:** Life expectancy is nearly symmetric (mean **59.47**, median **60.71** years). Population, GDP per capita, infant mortality, health expenditure, and fertility rate are **right-skewed** (mean > median), whereas clean water access is **left-skewed** (mean **86.19%**, median **94.88%**).
+
+# Exploratory Visualizations and Data Story
+
+## Average Life Expectancy by Continent (1952–2007)
+
+```{r plot-continent, fig.width=7, fig.height=4}
+combined_data %>%
+  filter(!is.na(continent), !is.na(lifeExp)) %>%
+  group_by(continent, year) %>%
+  summarise(avg_lifeExp = mean(lifeExp), .groups = "drop") %>%
+  ggplot(aes(x = year, y = avg_lifeExp, color = continent)) +
+  geom_line(linewidth = 1) +
+  geom_point(size = 2) +
+  labs(
+    title = "Average Life Expectancy Over Time by Continent (1952-2007)",
+    x = "Year",
+    y = "Average Life Expectancy (years)",
+    color = "Continent"
+  ) +
+  theme_minimal()
+```
+
+Every continent improved between 1952 and 2007, with **Asia** posting the sharpest climb (from ~46 to over 70 years). **Oceania** and **Europe** remained highest throughout, while **Africa** stalled through the 1990s and early 2000s near 53–55 years.
+
+## GDP per Capita vs. Infant Mortality (2007)
+
+```{r plot-gdp-infant, fig.width=7, fig.height=4}
+combined_data %>%
+  filter(year == 2007, !is.na(gdpPercap), !is.na(SP.DYN.IMRT.IN), !is.na(continent)) %>%
+  ggplot(aes(x = gdpPercap, y = SP.DYN.IMRT.IN, color = continent)) +
+  geom_point(size = 2.4, alpha = 0.8) +
+  scale_x_log10(labels = dollar_format(accuracy = 1)) +
+  labs(
+    title = "GDP per Capita vs. Infant Mortality (2007)",
+    x = "GDP per Capita (USD, log scale)",
+    y = "Infant Mortality (per 1,000 live births)",
+    color = "Continent"
+  ) +
+  theme_minimal()
+```
+
+There is a strong **negative relationship** between national wealth and infant mortality in 2007: higher-income countries (mostly Europe and Oceania) cluster below 10 infant deaths per 1,000 live births, whereas many lower-income African nations exceed 50–100.
+
+## Clean Water Access vs. Infant Mortality (2020)
+
+```{r plot-water-infant, fig.width=7, fig.height=4}
+combined_data %>%
+  filter(year == 2020, !is.na(SH.H2O.BASW.ZS), !is.na(SP.DYN.IMRT.IN)) %>%
+  ggplot(aes(x = SH.H2O.BASW.ZS, y = SP.DYN.IMRT.IN)) +
+  geom_point(color = "steelblue", size = 2.3, alpha = 0.7) +
+  geom_smooth(method = "lm", se = FALSE, color = "darkred", linewidth = 1) +
+  labs(
+    title = "Clean Water Access vs. Infant Mortality (2020)",
+    x = "Basic Clean Water Access (% of population)",
+    y = "Infant Mortality (per 1,000 live births)"
+  ) +
+  theme_minimal()
+```
+
+Access to clean water shows a clear **negative linear trend** with infant mortality in 2020: countries with 95%–100% access cluster tightly at low mortality rates (mostly under 20), while countries below 50% access face much higher infant mortality (roughly 35–75).
+
+# Interactive Shiny Flexdashboard and SAARC Findings
+
+An interactive Flexdashboard (`app/dashboard.Rmd`) was built with three tabs:
+
+1. **Country Summary Table:** Searchable and filterable `DT` table showing average and standard deviation by country for all seven continuous indicators.
+2. **Pakistan Trends:** Interactive `plotly` line chart allowing selection of any of the seven indicators over time.
+3. **SAARC Comparison:** Interactive `plotly` line chart toggling between **Life Expectancy** and **Population** (1952–2007).
+
+**SAARC Findings:** All 6 SAARC countries with Gapminder data (*Afghanistan, Bangladesh, India, Nepal, Pakistan, Sri Lanka*) showed rising life expectancy from 1952 to 2007. **Sri Lanka** led throughout (rising from under 60 to over 72 years), while **Pakistan, India, Bangladesh, and Nepal** converged around 64–66 years. **Afghanistan** lagged far behind, ending near 44 years. For population, **India** dominated the region (reaching 1.11 billion in 2007), followed by **Pakistan** and **Bangladesh** (roughly 150–170 million each). *Bhutan* and *Maldives* are included in the combined dataset for WDI years (2000–2020) but lack Gapminder records (1952–2007), so they do not appear on those two charts.
